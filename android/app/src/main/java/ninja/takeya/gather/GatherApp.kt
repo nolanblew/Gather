@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.FoldingFeature
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -212,7 +213,7 @@ fun GatherApp(model: GatherViewModel, folds: List<FoldingFeature> = emptyList())
     GatherTheme(state.appearance) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             GatherWindowFrame(folds) {
-                if (state.starting)
+                if (state.starting || state.downloadingWorkspace)
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -221,7 +222,7 @@ fun GatherApp(model: GatherViewModel, folds: List<FoldingFeature> = emptyList())
                             Brand()
                             CircularProgressIndicator(Modifier.size(28.dp))
                             Text(
-                                "Opening Gather…",
+                                if (state.downloadingWorkspace) "Downloading your lists…" else "Opening Gather…",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -233,12 +234,22 @@ fun GatherApp(model: GatherViewModel, folds: List<FoldingFeature> = emptyList())
                         val online = state.connected && !state.busy
                         val changeCount = "${state.pendingChanges} ${if (state.pendingChanges == 1) "change" else "changes"}"
                         val syncStatus = when {
+                            !state.workspaceReady -> ""
                             state.syncing && state.pendingChanges > 0 -> "Syncing $changeCount…"
                             !state.connected && state.pendingChanges > 0 -> "Offline · $changeCount saved on this device"
                             state.pendingChanges > 0 -> "$changeCount waiting to sync"
+                            !state.connected && state.syncing -> "Checking connection…"
                             !state.connected && state.canEditWorkspace -> "Offline · Changes save on this device"
                             !state.connected -> "Offline · Connect to edit"
                             else -> ""
+                        }
+                        // Fast saves should not move the list under the user's finger.
+                        // Once shown, keep the banner in place throughout a retry.
+                        var showStatus by remember { mutableStateOf(false) }
+                        val checking = state.syncing || state.connected
+                        LaunchedEffect(syncStatus.isNotEmpty(), checking) {
+                            if (syncStatus.isNotEmpty() && checking && !showStatus) delay(350)
+                            showStatus = syncStatus.isNotEmpty()
                         }
                         val pageTarget =
                             GatherPage(
@@ -278,7 +289,7 @@ fun GatherApp(model: GatherViewModel, folds: List<FoldingFeature> = emptyList())
                                             }
                                             IconButton(
                                                 onClick = model::refresh,
-                                                enabled = !state.busy,
+                                                enabled = !state.busy && !state.syncing,
                                             ) {
                                                 Icon(Icons.Outlined.Refresh, "Refresh lists")
                                             }
@@ -290,7 +301,7 @@ fun GatherApp(model: GatherViewModel, folds: List<FoldingFeature> = emptyList())
                                             ),
                                     )
                                     AnimatedVisibility(
-                                        visible = syncStatus.isNotEmpty(),
+                                        visible = showStatus,
                                         enter =
                                             expandVertically(
                                                 GatherMotion.standard(),
@@ -308,11 +319,12 @@ fun GatherApp(model: GatherViewModel, folds: List<FoldingFeature> = emptyList())
                                                 .background(
                                                     MaterialTheme.colorScheme.secondaryContainer
                                                 )
-                                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                                                .heightIn(min = 56.dp)
+                                                .padding(horizontal = 20.dp, vertical = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Icon(
-                                                if (state.connected) Icons.Outlined.Sync else Icons.Outlined.CloudOff,
+                                                if (state.connected || state.syncing) Icons.Outlined.Sync else Icons.Outlined.CloudOff,
                                                 null,
                                                 Modifier.size(18.dp),
                                             )
@@ -322,7 +334,7 @@ fun GatherApp(model: GatherViewModel, folds: List<FoldingFeature> = emptyList())
                                                 style = MaterialTheme.typography.labelMedium,
                                                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                                             )
-                                            if (!state.syncing) TextButton(onClick = model::refresh, enabled = !state.busy) {
+                                            if (!state.syncing && syncStatus.isNotEmpty()) TextButton(onClick = model::refresh, enabled = !state.busy) {
                                                 Text(if (state.connected) "Sync now" else "Retry")
                                             }
                                         }
@@ -333,7 +345,7 @@ fun GatherApp(model: GatherViewModel, folds: List<FoldingFeature> = emptyList())
                         ) { padding ->
                             GatherPanes(
                                 modifier = Modifier.padding(padding),
-                                allowSplit = !settings,
+                                allowSplit = !settings && state.workspaceReady,
                                 list = {
                                     Box(
                                         Modifier.fillMaxSize().testTag("page-${state.scope}"),
@@ -600,6 +612,20 @@ fun Notice(state: GatherState, model: GatherViewModel) {
 
 @Composable
 fun LibraryScreen(state: GatherState, model: GatherViewModel, edit: (Editor) -> Unit) {
+    if (!state.workspaceReady) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            EmptyState(
+                "Lists haven’t downloaded yet",
+                "Download your lists once to use them offline.",
+                Icons.Outlined.CloudOff,
+            )
+            Button(onClick = model::refresh, enabled = !state.busy && !state.syncing) { Text("Retry download") }
+        }
+        return
+    }
     var options by remember { mutableStateOf(false) }
     val filtered =
         remember(state.workspace, state.scope, state.categoryId) {

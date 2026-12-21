@@ -368,14 +368,22 @@ internal fun <T> mergeSequence(expected: List<T>, desired: List<T>, current: Lis
         var b = 0
         var startA = 0
         var startB = 0
+        fun recordChange(endA: Int, endB: Int) {
+            // Adjacent one-for-one edits may conflict on only one paragraph.
+            if (endA - startA == endB - startB) {
+                for (i in 0 until endA - startA) {
+                    result += Change(startA + i, startA + i + 1, listOf(target[startB + i]))
+                }
+            } else result += Change(startA, endA, target.subList(startB, endB))
+        }
         while (a < size && b < target.size) {
             if (expected[a] == target[b]) {
-                if (a > startA || b > startB) result += Change(startA, a, target.subList(startB, b))
+                recordChange(a, b)
                 startA = ++a
                 startB = ++b
             } else if (common[a + 1][b] >= common[a][b + 1]) a++ else b++
         }
-        if (startA < size || startB < target.size) result += Change(startA, size, target.subList(startB, target.size))
+        recordChange(size, target.size)
         return result
     }
     val local = changes(desired)
@@ -479,9 +487,13 @@ internal fun Workspace.applyOffline(action: OfflineAction, data: JsonObject, use
 
     val next = list.applyOfflineList(type, data)
     val personal = type == "cover.put" || type == "list.update" && data.keys.all { it in setOf("listId", "expectedOrderToken", "categoryId", "favorite", "archived", "position") }
+    // Replaying checks and text edits must not re-sort and hash the whole list for every change.
+    val changesOrder = next.numbered != list.numbered || next.sections !== list.sections ||
+        next.items.size != list.items.size || "sectionId" in data || type == "item.move" || type == "item.reorderVisible"
     val updated = when {
-        next == list || personal -> next
-        else -> next.copy(updatedAt = time).withLocalOrderToken()
+        personal || next == list -> next
+        changesOrder -> next.copy(updatedAt = time).withLocalOrderToken()
+        else -> next.copy(updatedAt = time)
     }
     return copy(
         lists = lists.map { if (it.id == listId) updated else it },
@@ -559,12 +571,12 @@ private fun GatherList.applyOfflineList(type: String, data: JsonObject): GatherL
             (sections.maxOfOrNull { it.position } ?: -1) + 1))
         "section.update" -> copy(sections = sections.map { if (it.id == sectionId) it.copy(title = data.string("title").orEmpty()) else it })
         "section.delete" -> {
+            val start = nextPosition(null)
             val removed = sortedGroup(this, sectionId).mapIndexed { index, item ->
-                item.copy(sectionId = null, position = nextPosition(null) + index)
+                item.copy(sectionId = null, position = start + index)
             }
-            copy(
+            withItemChanges(removed).copy(
                 sections = sections.filterNot { it.id == sectionId }.sortedBy { it.position }.mapIndexed { index, section -> section.copy(position = index) },
-                items = items.filterNot { it.sectionId == sectionId } + removed,
             )
         }
         "section.move" -> {
@@ -579,8 +591,7 @@ private fun GatherList.applyOfflineList(type: String, data: JsonObject): GatherL
             val item = items.first { it.id == itemId }
             val group = sortedGroup(this, sectionId).filterNot { it.id == itemId }.toMutableList()
             group.add(data.number("index") ?: 0, item.copy(sectionId = sectionId))
-            copy(items = items.filterNot { it.sectionId == sectionId || it.id == itemId } +
-                group.mapIndexed { index, value -> value.copy(position = index) }).normalizedItems()
+            withItemChanges(group.mapIndexed { index, value -> value.copy(position = index) }).normalizedItems()
         }
         "item.reorderVisible" -> {
             val selected = data.strings("itemIds").map { id -> items.first { it.id == id } }
@@ -590,7 +601,7 @@ private fun GatherList.applyOfflineList(type: String, data: JsonObject): GatherL
             val updated = group.mapIndexed { index, value ->
                 (if (value.id in selectedIds) reordered.next() else value).copy(position = index)
             }
-            copy(items = items.filterNot { it.sectionId == selected.first().sectionId } + updated)
+            withItemChanges(updated)
         }
         "item.updateDescription" -> updateItem(itemId) { it.editItemFields(data) }
         "subitem.create" -> updateItem(itemId) { item ->
@@ -687,7 +698,8 @@ private fun GatherList.applyOfflineItemEdits(type: String, data: JsonObject): Ga
         val item = ListItem(checkNotNull(data.string("itemId")), "", sectionId = sectionId, position = nextPosition(sectionId))
         return list.copy(items = list.items + edit(item))
     }
-    return list.updateItem(data.string("itemId"), edit).normalizedItems()
+    val updated = list.updateItem(data.string("itemId"), edit)
+    return if ("sectionId" in data) updated.normalizedItems() else updated
 }
 
 private fun JsonObject.drafts(key: String): List<JsonObject> = (get(key) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
@@ -710,8 +722,14 @@ private fun GatherList.updateItem(itemId: String?, edit: (ListItem) -> ListItem)
 private fun GatherList.nextPosition(sectionId: String?) =
     (items.filter { it.sectionId == sectionId }.maxOfOrNull { it.position } ?: -1) + 1
 
+// The server keeps insertion order in the array. Manual ordering only changes positions.
+private fun GatherList.withItemChanges(changes: List<ListItem>): GatherList {
+    val byId = changes.associateBy { it.id }
+    return copy(items = items.map { byId[it.id] ?: it })
+}
+
 private fun GatherList.normalizedItems() =
-    copy(items = items.groupBy { it.sectionId }.values.flatMap { group ->
+    withItemChanges(items.groupBy { it.sectionId }.values.flatMap { group ->
         group.sortedBy { it.position }.mapIndexed { index, item -> if (item.position == index) item else item.copy(position = index) }
     })
 
@@ -732,6 +750,7 @@ internal fun GatherList.withLocalOrderToken() = copy(orderToken = localOrderToke
 
 private fun GatherList.localOrderToken(): String {
     val sectionIds = sections.sortedBy { it.position }.map { it.id }
-    val groups = (listOf(null) + sectionIds).map { id -> strings(sortedGroup(this, id).map { it.id }) }
+    val bySection = items.groupBy { it.sectionId }
+    val groups = (listOf(null) + sectionIds).map { id -> strings(bySection[id].orEmpty().sortedBy { it.position }.map { it.id }) }
     return workspaceHash(JsonArray(listOf(JsonPrimitive(id), JsonPrimitive(numbered), strings(sectionIds), JsonArray(groups))).toString())
 }

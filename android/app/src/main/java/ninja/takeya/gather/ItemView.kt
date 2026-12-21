@@ -87,7 +87,8 @@ internal fun GatherList.realizedGroupLabels(grouping: ItemGrouping): List<ItemGr
 fun GatherList.defaultItemSort(): ItemSort = if (numbered) ItemSort.Manual else ItemSort.DateAdded
 
 fun GatherList.viewItems(sort: ItemSort, filter: ListFilter, query: String = ""): List<ListItem> {
-    val filtered = items.filter { filter.matches(it) && matchesItemQuery(it, query) }
+    val search = query.trim().foldSearchText()
+    val filtered = items.filter { filter.matches(it) && matchesSearchText(it, search) }
     return when (sort) {
         ItemSort.DateAdded -> filtered
         ItemSort.DateAddedNewest -> filtered.asReversed()
@@ -96,10 +97,12 @@ fun GatherList.viewItems(sort: ItemSort, filter: ListFilter, query: String = "")
     }
 }
 
-fun GatherList.matchesItemQuery(item: ListItem, query: String): Boolean {
-    val search = query.trim()
+fun GatherList.matchesItemQuery(item: ListItem, query: String): Boolean =
+    matchesSearchText(item, query.trim().foldSearchText())
+
+private fun GatherList.matchesSearchText(item: ListItem, search: String): Boolean {
     return search.isEmpty() || (listOf(item.text, item.descriptionText, item.quantity, itemMetadata(item, ListFilter())) + item.subitems.map { it.text })
-        .any { it.contains(search, ignoreCase = true) }
+        .any { it.foldSearchText().contains(search, ignoreCase = true) }
 }
 
 val GatherList.separatesCompletedItems: Boolean
@@ -144,6 +147,11 @@ internal sealed interface DetailEntry {
 
     data class Row(val row: ItemViewRow, val bucket: ItemViewGroup, val bucketKey: String) : DetailEntry {
         override val key = siblingKey(row)
+        fun reorderPayload(listId: String, destinationId: String, token: String) =
+            movedItemIds(bucket.itemIds, row.item.id, destinationId)?.let { ids ->
+                payload("listId" to listId, "movedItemId" to row.item.id, "itemIds" to ids, "expectedOrderToken" to token)
+            }
+
         fun siblingKey(sibling: ItemViewRow): String = if (sibling.isPrimaryAppearance)
             detailEntryKey("primary-item", sibling.item.id) else detailEntryKey("item", bucketKey, sibling.item.id)
     }

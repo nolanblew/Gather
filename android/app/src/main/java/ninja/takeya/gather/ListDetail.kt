@@ -95,10 +95,9 @@ internal fun DetailScreen(
     }
     fun moveItem(from: DetailEntry.Row, destinationId: String, token: String?) {
         if (!reordering || !writable || token == null) return
-        val ids = movedItemIds(from.bucket.itemIds, from.row.item.id, destinationId) ?: return
         model.action(
             "item.reorderVisible",
-            payload("listId" to list.id, "itemIds" to ids, "expectedOrderToken" to token),
+            from.reorderPayload(list.id, destinationId, token) ?: return,
             onSuccess = { model.setItemSort(list.id, ItemSort.Manual) },
         )
     }
@@ -531,7 +530,7 @@ private fun ListDetailOptions(
                 },
                 enabled = writable,
             )
-            if (itemViews && (visibleItems.size > 1 || canReorderGroups) && !reordering)
+            if (itemViews && (visibleItems.size > 1 || canReorderGroups) && !reordering) {
                 DropdownMenuItem(
                     text = { Text("Reorder items") },
                     leadingIcon = { Icon(Icons.Outlined.SwapVert, null) },
@@ -541,7 +540,7 @@ private fun ListDetailOptions(
                     },
                     enabled = writable,
                 )
-            else if (!itemViews && filter.active && list.items.isNotEmpty())
+            } else if (!itemViews && filter.active && list.items.isNotEmpty()) {
                 DropdownMenuItem(
                     text = { Text("Edit order") },
                     onClick = {
@@ -555,6 +554,7 @@ private fun ListDetailOptions(
                         )
                     },
                 )
+            }
             DropdownMenuItem(
                 text = { Text("List details") },
                 onClick = {

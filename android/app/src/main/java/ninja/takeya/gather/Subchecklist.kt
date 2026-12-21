@@ -43,7 +43,7 @@ internal fun SubchecklistEditor(
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ItemEditorLabel("Subchecklist")
         Surface(
-            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth().testTag("subchecklist"), shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             color = MaterialTheme.colorScheme.background,
         ) {
@@ -84,13 +84,15 @@ internal fun SubchecklistEditor(
                     if (draft == null) {
                         TextButton(
                             onClick = { changeDraft(Subitem(UUID.randomUUID().toString(), "")) },
-                            modifier = Modifier.heightIn(min = 37.dp).padding(horizontal = 3.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(8.dp),
                             enabled = enabled && steps.size < MAX_SUBITEMS,
-                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp),
                         ) {
                             Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Add step")
+                            Spacer(Modifier.weight(1f))
                         }
                     } else {
                         val focus = remember(draft.id) { FocusRequester() }
@@ -107,7 +109,7 @@ internal fun SubchecklistEditor(
                             }
                         }
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(start = 14.dp, end = 3.dp),
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             BasicTextField(
@@ -126,10 +128,10 @@ internal fun SubchecklistEditor(
                                     }
                                 },
                             )
-                            IconButton(onClick = save, enabled = enabled && draft.text.isNotBlank(), modifier = Modifier.size(38.dp)) {
+                            IconButton(onClick = save, enabled = enabled && draft.text.isNotBlank(), modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Outlined.Check, "Save step", Modifier.size(20.dp))
                             }
-                            IconButton(onClick = { changeDraft(null); keyboard?.hide() }, modifier = Modifier.size(38.dp)) {
+                            IconButton(onClick = { changeDraft(null); keyboard?.hide() }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Outlined.Close, "Cancel step", Modifier.size(18.dp))
                             }
                         }

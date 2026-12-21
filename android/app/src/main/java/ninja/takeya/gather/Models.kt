@@ -117,7 +117,7 @@ data class Workspace(
 
 @Serializable
 data class Session(
-    val authenticated: Boolean = false,
+    val authenticated: Boolean,
     val userId: String? = null,
     val username: String? = null,
     val accessToken: String? = null,
@@ -125,7 +125,7 @@ data class Session(
 )
 
 @Serializable
-data class ApiCapabilities(val features: List<String> = emptyList())
+data class ApiCapabilities(val features: List<String>)
 
 @Serializable data class Member(val userId: String, val username: String)
 

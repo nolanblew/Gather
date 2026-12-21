@@ -7,6 +7,22 @@ import org.junit.Test
 
 class GatherModelTest {
     @Test
+    fun firstDownloadDiffersFromAnEmptyOrCachedWorkspace() {
+        val downloading = GatherState(starting = false, username = "alex", syncing = true)
+        assertTrue(downloading.downloadingWorkspace)
+        assertFalse(downloading.canEditWorkspace)
+        val failed = downloading.copy(syncing = false, error = "Unable to download")
+        assertFalse(failed.downloadingWorkspace)
+        assertFalse(failed.workspaceReady)
+        val ready = failed.adoptWorkspace(Workspace())
+        assertTrue(ready.workspaceReady)
+        assertNull(ready.error)
+        assertFalse(ready.copy(connected = false, syncing = true).downloadingWorkspace)
+        val uncertain = ready.copy(error = "Unconfirmed save")
+        assertEquals(uncertain.error, uncertain.adoptWorkspace(Workspace()).error)
+    }
+
+    @Test
     fun descriptionEditsKeepFormattingOutsideTheReplacement() {
         val link = DescriptionLink("external", url = "https://example.com")
         val block = DescriptionBlock(runs = listOf(DescriptionRun("Bring", bold = true), DescriptionRun(" tea", link = link)))
