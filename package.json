@@ -13,6 +13,7 @@
     "start": "node server/index.js",
     "test": "node --test tests/*.test.js",
     "test:editor-layout": "vite build && node tests/editor-layout.mjs",
+    "test:reconnect": "vite build && node tests/reconnect.mjs",
     "test:search-eval": "node tests/search-eval.mjs",
     "check": "tsc --noEmit"
   },

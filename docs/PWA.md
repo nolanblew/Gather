@@ -12,15 +12,17 @@ Gather hides installation UI when launched in standalone mode, including the old
 
 ## Connection and privacy
 
-Installation is a shortcut to the same server account and lists. An internet connection is required to open lists and save changes. There is no offline editing or queued sync.
+Installation is a shortcut to the same server account and lists. The web app needs a connection to open lists and save changes. If the connection drops while an editor is open, leave it open to keep your draft. Gather refreshes the lists when connectivity returns. Press Save to submit the draft. If a save could not be confirmed, check the list before retrying. Offline storage and queued sync are available in the Android app.
 
 The production service worker stores exactly one public file, `/offline.html`, in Cache Storage. Navigation goes to the network with HTTP caching disabled. If the network fails, a static reconnect page offers **Retry Gather**. It does not replace server HTTP errors. API requests, exports, sessions, list data, authenticated app HTML and application bundles are never put in the service-worker cache. Public offline-page installation fetches omit credentials and reject redirects.
 
 Registration happens in production builds on secure contexts only. The development Vite server does not register a worker. The server serves `/sw.js` as JavaScript with `Cache-Control: no-cache`, and serves the manifest with its proper MIME type and revalidation. Existing CSP permits the same-origin worker and assets.
 
-Updates use the browser's normal waiting-worker lifecycle. There is no forced activation, `skipWaiting`, automatic reload or draft interruption. The first page that registers the worker is controlled after a subsequent navigation or app reopen. On updates, an old worker can remain active until its open pages are closed. Bump the `gather-public-offline-v1` cache version in `public/sw.js` when changing cached offline-page content; activation deletes only older caches with that prefix.
+Updates use the browser's normal waiting-worker lifecycle. There is no forced activation, `skipWaiting`, automatic reload or draft interruption. The first page that registers the worker is controlled after a subsequent navigation or app reopen. On updates, an old worker can remain active until its open pages are closed. Bump the `gather-public-offline-v2` cache version in `public/sw.js` when changing cached offline-page content; activation deletes only older caches with that prefix.
 
 ## Assets and verification
+
+Run `pnpm test:reconnect` with Playwright Chromium installed to exercise an interrupted edit, a Wi-Fi sign-in page, a lost save response, and recovery of the open list URL. The test runs a temporary local server and checks that only the public offline document enters Cache Storage.
 
 `public/manifest.webmanifest` defines the stable root app ID, start URL, scope and standalone display. It includes 192px and 512px PNG icons and a separate opaque 512px maskable icon. `index.html` includes a 180px Apple touch icon. These are rasterizations of the existing `public/gather.svg`, with extra maskable safe-area padding.
 
