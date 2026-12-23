@@ -44,6 +44,9 @@ data class GatherState(
     val canEditWorkspace
         get() = workspaceReady && (connected || "offline-actions" in capabilities)
 
+    val downloadingWorkspace
+        get() = username != null && !workspaceReady && (busy || syncing)
+
     val selected
         get() = workspace.lists.firstOrNull { it.id == selectedId }
 }
@@ -60,6 +63,7 @@ internal fun GatherState.adoptWorkspace(
         workspace = result,
         connected = true,
         workspaceReady = true,
+        error = error.takeIf { workspaceReady },
         selectedId = selection,
         categoryId = categoryId?.takeIf { id -> result.categories.any { it.id == id } },
         sharing = sharing.takeIf { selection != null && selection == selectedId },
@@ -222,6 +226,9 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
                 message = notice ?: current.message,
             )
         }
+        // A refresh can replace the projection before the first upload, and
+        // that upload may stall or fail. Keep local matches usable throughout.
+        if (state.value.query.isNotBlank()) scheduleSearch()
     }
 
     private suspend fun persistOffline(
@@ -253,7 +260,7 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun workspace(expected: Long): Workspace {
-        val result = api.decode<Workspace>(api.request("/api/workspace", token))
+        val result = api.decodeWorkspace(api.request("/api/workspace", token))
         if (valid(expected)) {
             if (serverFeatures == null || !state.value.connected) {
                 serverFeatures = try {
@@ -408,16 +415,14 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
         refreshJob?.takeIf { it.isActive }?.let { return it }
         val expected = epoch
         return viewModelScope.launch {
-            var refreshSearch = false
             serial.withLock {
                 if (!valid(expected)) return@withLock
                 try {
+                    mutable.update { it.copy(syncing = true) }
                     if (!sessionConfirmed) confirmSession(expected)
                     if (!valid(expected) || accountId == null) return@withLock
-                    if (offline.outbox.isNotEmpty()) mutable.update { it.copy(syncing = true) }
                     workspace(expected)
                     if ("offline-actions" in serverFeatures.orEmpty()) drainOutbox(expected)
-                    refreshSearch = valid(expected) && state.value.query.isNotBlank()
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: Exception) {
@@ -428,7 +433,6 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
                     if (valid(expected)) mutable.update { it.copy(syncing = false, starting = false) }
                 }
             }
-            if (refreshSearch) scheduleSearch()
             if (valid(expected) && state.value.connected && state.value.inviteToken != null && state.value.invite == null) previewInvite()
         }.also { refreshJob = it }
     }
@@ -485,7 +489,7 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
         ) else api.request(
             "/api/actions", accessToken, payload("type" to action.type, "operationId" to action.id, "payload" to data),
         )
-        return api.decode(raw)
+        return api.decodeWorkspace(raw)
     }
 
     private fun JsonObject.coverBytes(): ByteArray = Base64.decode(checkNotNull(string("data")), Base64.NO_WRAP)
@@ -582,14 +586,16 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val expected = epoch
-        val local = localWorkspaceSearch(snapshot.workspace, snapshot.scope, snapshot.categoryId, snapshot.query)
-        if (!snapshot.connected || snapshot.pendingChanges > 0) {
-            mutable.update { it.copy(search = local, searching = false) }
-            return
-        }
-        mutable.update { it.copy(search = local, searching = true) }
+        mutable.update { it.copy(searching = true) }
         searchJob =
             viewModelScope.launch {
+                val local = withContext(Dispatchers.Default) {
+                    localWorkspaceSearch(snapshot.workspace, snapshot.scope, snapshot.categoryId, snapshot.query)
+                }
+                if (!valid(expected)) return@launch
+                val searchServer = state.value.connected && state.value.pendingChanges == 0
+                mutable.update { it.copy(search = local, searching = searchServer) }
+                if (!searchServer) return@launch
                 delay(350)
                 try {
                     val response =
@@ -667,7 +673,6 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
                 }) {
                 OfflineSyncJob.schedule(getApplication())
                 after?.invoke()
-                if (state.value.query.isNotBlank()) scheduleSearch()
                 requestSync()
             }
         } catch (failure: CancellationException) {
@@ -683,7 +688,7 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
         selectCreated: Boolean = false,
         after: (() -> Unit)? = null,
     ) = mutateWorkspace(selectCreated, after) {
-        api.decode<Workspace>(api.request(path, token, body))
+        api.decodeWorkspace(api.request(path, token, body))
     }
 
     private fun mutateWorkspace(
@@ -719,7 +724,6 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
                     if (valid(expected)) mutable.update { it.copy(busy = false) }
                 }
             }
-            if (valid(expected) && state.value.query.isNotBlank()) scheduleSearch()
         }
     }
 
@@ -765,7 +769,7 @@ class GatherViewModel(application: Application) : AndroidViewModel(application) 
             mutateWorkspace(after = { report("List cover updated.") }) {
                 val bytes = prepareListCover(resolver, image)
                 if (!valid(expected)) throw CancellationException()
-                api.decode<Workspace>(api.uploadListCover(listId, bytes, accessToken))
+                api.decodeWorkspace(api.uploadListCover(listId, bytes, accessToken))
             }
             return
         }

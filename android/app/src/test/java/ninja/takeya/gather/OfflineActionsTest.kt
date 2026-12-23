@@ -11,6 +11,64 @@ class OfflineActionsTest {
     private fun OfflineAction.write(workspace: Workspace) = (rebase(workspace) as ActionPlan.Write).data
 
     @Test
+    fun onlyCompleteWorkspaceResponsesCanReplaceCachedListsOrAcknowledgeChanges() {
+        val json = Json { ignoreUnknownKeys = true }
+        for (response in listOf("{}", """{"error":"Gateway busy"}""", """{"version":4,"lists":[]}""",
+                """{"version":4,"categories":[]}""", """{"lists":[],"categories":[]}""")) {
+            assertThrows(IllegalArgumentException::class.java) { json.workspaceResponse(response) }
+        }
+        val empty = json.workspaceResponse("""{"version":4,"categories":[],"lists":[],"extra":true}""")
+        assertEquals(Workspace(version = 4), empty)
+        // A previous install could omit default fields in a local snapshot.
+        assertEquals(Workspace(), json.decodeFromString<OfflineWorkspace>("""{"base":{}}""").base)
+        assertThrows(IllegalArgumentException::class.java) { json.decodeFromString<Session>("{}") }
+        assertFalse(json.decodeFromString<Session>("""{"authenticated":false}""").authenticated)
+    }
+
+    @Test
+    fun unexpectedGatewayResponsesAreNotDefinitiveSyncRejections() {
+        val json = Json { ignoreUnknownKeys = true }
+        assertFalse(json.responseFailure(403, "<html>Sign in to Wi-Fi</html>") is ApiFailure)
+        assertFalse(json.responseFailure(401, "{}") is ApiFailure)
+        assertFalse(json.responseFailure(307, """{"error":"Redirect"}""") is ApiFailure)
+        val conflict = json.responseFailure(409, """{"error":"Order changed","code":"ORDER_CHANGED"}""") as ApiFailure
+        assertEquals("ORDER_CHANGED", conflict.code)
+        assertEquals(409, conflict.status)
+    }
+
+    @Test
+    fun localSearchHandlesFullWidthInputAndAccentsWithoutChangingTheSnippet() {
+        val item = ListItem("maps", "Packing café maps")
+        val list = GatherList("list", "Ｗｅｅｋｅｎｄ", items = listOf(item))
+        fun match(query: String) = localWorkspaceSearch(base(list), "library", null, query).results.single().match
+        assertEquals(SearchMatch("Ｗｅｅｋｅｎｄ", "title"), match("weekend"))
+        assertEquals(SearchMatch(item.text, "item", item.id), match("ｃｋ"))
+        assertEquals(SearchMatch(item.text, "item", item.id), match("cafe-maps"))
+        assertTrue(list.matchesItemQuery(item, "ＣＡＦＥ"))
+    }
+
+    @Test
+    fun localSearchFindsCategoryAndStepAndShowsTheMatchingPartOfLongDescriptions() {
+        val category = Category("trip", "Hiking")
+        val item = ListItem(
+            "pack", "Backpack", quantity = "3 bags",
+            description = listOf(DescriptionBlock(runs = listOf(DescriptionRun("Packing list ".repeat(40) + "compass")))),
+            subitems = listOf(Subitem("step", "Dry the tent")),
+        )
+        val list = GatherList("list", "Weekend", items = listOf(item), categoryId = category.id)
+        val workspace = Workspace(categories = listOf(category), lists = listOf(list, list.copy(id = "archived", archived = true)))
+        fun match(query: String) = localWorkspaceSearch(workspace, "library", category.id, query).results.single().match
+        assertEquals(SearchMatch("Hiking", "category"), match("hiking"))
+        assertEquals(SearchMatch("Dry the tent", "subitem", "pack"), match("dry tent"))
+        assertEquals(SearchMatch("3 bags", "quantity", "pack"), match("bags"))
+        val description = match("compass")
+        assertEquals("description", description.field)
+        assertTrue(description.text.contains("compass"))
+        assertTrue(description.text.length <= 180)
+        assertTrue(localWorkspaceSearch(workspace, "favorites", null, "hiking").results.isEmpty())
+    }
+
+    @Test
     fun deleteDoneSurvivesRestartAndKeepsReopenedAndNewlyCheckedItemsOnSync() {
         val first = ListItem("first", "Milk", checked = true)
         val reopened = ListItem("second", "Tea", checked = true, position = 1)
@@ -167,14 +225,75 @@ class OfflineActionsTest {
     fun visibleReorderKeepsConcurrentSiblingOrder() {
         fun items(vararg ids: String) = ids.mapIndexed { index, id -> ListItem(id, id, position = index) }
         val original = GatherList("list", "Trip", items = items("a", "b", "c", "d"))
-        val queued = makeOfflineAction("item.reorderVisible", payload(
-            "listId" to "list", "movedItemId" to "d", "itemIds" to listOf("a", "d", "b", "c"),
-        ), base(original))
+        val row = original.detailEntries(original.items, ItemGrouping.None, false, true)
+            .filterIsInstance<DetailEntry.Row>().last()
+        val move = checkNotNull(row.reorderPayload(original.id, "b", "original-order"))
+        val queued = makeOfflineAction("item.reorderVisible", move, base(original))
         val current = original.copy(items = items("c", "a", "b", "d", "remote"))
         val rebased = queued.write(base(current))
         assertFalse("movedItemId" in rebased)
         val result = base(current).applyOffline(queued, rebased, "Avery").lists.single()
         assertEquals(listOf("c", "a", "d", "b", "remote"), sortedGroup(result, null).map { it.id })
+    }
+
+    @Test
+    fun pendingEditsKeepDateAddedOrderIndependentOfManualOrder() {
+        val first = ListItem("a", "Tent", position = 2)
+        val second = ListItem("b", "Food", position = 0)
+        val third = ListItem("c", "Water", position = 1)
+        val list = GatherList("list", "Trip", items = listOf(first, second, third)).withLocalOrderToken()
+        val workspace = base(list)
+        val edit = makeOfflineAction("item.update", payload(
+            "listId" to list.id, "itemId" to second.id, "quantity" to "2",
+        ), workspace)
+        val afterEdit = OfflineWorkspace(workspace, listOf(edit)).projected("Avery").lists.single()
+        assertEquals(listOf("a", "b", "c"), afterEdit.viewItems(ItemSort.DateAdded, ListFilter()).map { it.id })
+        assertEquals(listOf("b", "c", "a"), sortedGroup(afterEdit, null).map { it.id })
+        assertEquals(list.orderToken, afterEdit.orderToken)
+
+        val move = makeOfflineAction("item.reorderVisible", payload(
+            "listId" to list.id, "movedItemId" to "c", "itemIds" to listOf("c", "b", "a"),
+        ), workspace)
+        val afterMove = OfflineWorkspace(workspace, listOf(move)).projected("Avery").lists.single()
+        assertEquals(listOf("a", "b", "c"), afterMove.items.map { it.id })
+        assertEquals(listOf("c", "b", "a"), sortedGroup(afterMove, null).map { it.id })
+        assertNotEquals(list.orderToken, afterMove.orderToken)
+        assertEquals(afterMove.withLocalOrderToken().orderToken, afterMove.orderToken)
+    }
+
+    @Test
+    fun movingBetweenSectionsAndDeletingDoesNotChangeCreationOrder() {
+        val section = Section("camp", "Camp")
+        val list = GatherList("list", "Trip", sections = listOf(section), items = listOf(
+            ListItem("a", "Tent", position = 1),
+            ListItem("b", "Food", sectionId = section.id),
+            ListItem("c", "Water", position = 0),
+            ListItem("d", "Light", sectionId = section.id, position = 1, checked = true),
+        ))
+        val workspace = base(list)
+        val move = makeOfflineAction("item.move", payload(
+            "listId" to list.id, "itemId" to "a", "sectionId" to section.id, "index" to 1,
+        ), workspace)
+        val delete = makeOfflineAction("list.deleteDone", payload("listId" to list.id, "itemIds" to listOf("d")), workspace)
+        val moved = OfflineWorkspace(workspace, listOf(move, delete)).projected("Avery").lists.single()
+        assertEquals(listOf("a", "b", "c"), moved.items.map { it.id })
+        assertEquals(listOf("b", "a"), sortedGroup(moved, section.id).map { it.id })
+        val removeSection = makeOfflineAction("section.delete", payload("listId" to list.id, "sectionId" to section.id), base(moved))
+        val result = OfflineWorkspace(base(moved), listOf(removeSection)).projected("Avery").lists.single()
+        assertEquals(listOf("a", "b", "c"), result.items.map { it.id })
+        assertEquals(listOf("c", "b", "a"), sortedGroup(result, null).map { it.id })
+    }
+
+    @Test
+    fun overlappingDescriptionEditsKeepOtherParagraphChanges() {
+        assertEquals(
+            listOf("local title", "remote detail", "footer"),
+            mergeSequence(
+                listOf("title", "detail", "footer"),
+                listOf("local title", "detail", "footer"),
+                listOf("remote title", "remote detail", "footer"),
+            ),
+        )
     }
 
     @Test

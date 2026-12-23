@@ -568,7 +568,7 @@ button.assigned-value:hover { background:var(--subtle-hover); }
 .subchecklist-step-input:focus-visible { outline:1px solid var(--green); outline-offset:-1px; }
 .subchecklist-step-menu summary { min-width:40px; padding:0; }
 .subchecklist-edit-row .menu-panel button { display:flex; align-items:center; gap:8px; }
-.add-step { padding-inline:13px; min-height:44px; }
+.add-step { width:100%; padding-inline:13px; min-height:44px; }
 .subchecklist-preview { margin:0 5px 5px; }
 .subchecklist-progress {
   display:inline-flex;

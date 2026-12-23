@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.MessageDigest
+import java.text.Normalizer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -113,21 +114,38 @@ internal fun Workspace.withoutReceipt() = copy(
     resolvedCoverId = null,
 )
 
+private val searchMarks = Regex("\\p{M}+")
+private val searchSeparators = Regex("[^\\p{L}\\p{N}]+")
+
+// Match the server's width and accent folding without changing stored or displayed text.
+internal fun String.foldSearchText(): String =
+    if (all { it.code < 128 }) this else Normalizer.normalize(this, Normalizer.Form.NFKD).replace(searchMarks, "")
+
 internal fun localWorkspaceSearch(workspace: Workspace, scope: String, categoryId: String?, query: String): SearchResponse {
-    val words = query.trim().split(Regex("\\s+")).filter(String::isNotBlank)
-    fun matches(text: String) = words.all { text.contains(it, ignoreCase = true) }
-    val matches = visibleLists(workspace, scope, categoryId).mapNotNull { list ->
-        val match = when {
-            matches(list.title) -> SearchMatch(list.title, "title")
-            matches(list.description) -> SearchMatch(list.description.take(180), "description")
-            else -> list.sections.firstOrNull { matches(it.title) }?.let { SearchMatch(it.title, "section", sectionId = it.id) }
-                ?: list.items.firstNotNullOfOrNull { item ->
-                    val text = listOf(item.text, item.descriptionText, item.quantity, item.subitems.joinToString(" ") { it.text })
-                        .firstOrNull(::matches)
-                    text?.let { SearchMatch(it.take(180), "item", item.id, item.sectionId) }
-                }
-        }
+    val folded = query.trim().foldSearchText()
+    if (folded.isEmpty()) return SearchResponse(provider = "local")
+    val words = folded.split(searchSeparators).filter(String::isNotEmpty).ifEmpty { listOf(folded) }
+    val categories = workspace.categories.associate { it.id to it.name }
+    fun find(text: String?, field: String, itemId: String? = null, sectionId: String? = null): SearchMatch? {
+        if (text.isNullOrBlank()) return null
+        val content = text.foldSearchText()
+        if (!words.all { content.contains(it, ignoreCase = true) }) return null
+        val offset = if (text.length <= 180) 0 else
+            (content.indexOf(words.first(), ignoreCase = true) - 40).coerceIn(0, text.length - 180)
+        return SearchMatch(text.substring(offset, minOf(text.length, offset + 180)), field, itemId, sectionId)
+    }
+    val matches = visibleLists(workspace, scope, categoryId).asSequence().mapNotNull { list ->
+        val match = find(list.title, "title") ?: find(list.description, "description")
+            ?: find(categories[list.categoryId], "category")
+            ?: list.sections.firstNotNullOfOrNull { find(it.title, "section", sectionId = it.id) }
+            ?: list.items.firstNotNullOfOrNull { item ->
+                find(item.text, "item", item.id, item.sectionId)
+                    ?: find(item.note, "note", item.id, item.sectionId)
+                    ?: find(item.quantity, "quantity", item.id, item.sectionId)
+                    ?: (if (item.description.isNotEmpty()) find(item.descriptionText, "description", item.id, item.sectionId) else null)
+                    ?: item.subitems.firstNotNullOfOrNull { find(it.text, "subitem", item.id, item.sectionId) }
+            }
         match?.let { SearchResult(list.id, match = it) }
     }
-    return SearchResponse(results = matches.take(60), provider = "local")
+    return SearchResponse(results = matches.take(60).toList(), provider = "local")
 }

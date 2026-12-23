@@ -9,6 +9,7 @@ The tests use the real Compose app and public HTTP API. They reject release buil
    - `gatherTestUsername`: a synthetic account beginning with `android-e2e-` (use a fresh name per acceptance run).
    - `gatherTestPassword`: its local test password, using the normal account policy.
    - `gatherTestBaseUrl`: optional; defaults to the debug app's server URL.
+   - `gatherPreserveClipboard=true`: optional on a personal device. Checks that Copy link is enabled and uses the generated invitation to join without changing the clipboard. By default the test copies the link, reads it back and clears the clipboard.
 
 The fixture logs in through the public API, registers when the synthetic account is new, then UI tests sign in through the ordinary screen. Additional native and cookie clients verify that the UI's actions persist and cross-client edits converge. No production authentication shortcuts or test-only app hooks are used.
 

@@ -38,6 +38,8 @@ type Modal = { kind: 'list'; list?: GatherList } | { kind: 'sharing'; list: Gath
 const colors: Color[] = ['sage', 'peach', 'lavender', 'sky', 'sand', 'rose'];
 const iconNames = ['list', 'basket', 'gift', 'lightbulb', 'luggage', 'tent', 'home', 'sparkles'];
 const destinationLabels: Record<Destination, string> = { library: 'Your library', favorites: 'Your favorites', templates: 'Reusable templates', archive: 'The archive' };
+const offlineSaveError = "You're offline. Reconnect to save changes.";
+const refreshError = 'Could not refresh your lists. Gather will try again when connected.';
 
 const matchLabels: Record<string, string> = { title: 'Title', description: 'Description', category: 'Category', section: 'Section', item: 'Item', note: 'Item description', quantity: 'Quantity', subitem: 'Subchecklist step' };
 function localSearch(lists: GatherList[], categories: Category[], query: string): SearchResult[] {
@@ -88,10 +90,12 @@ export default function App() {
   const [sharingBusy, setSharingBusy] = useState(false);
   useEffect(() => {
     let active = true;
-    void getCapabilities().then(capabilities => {
+    const loadFeatures = () => void getCapabilities().then(capabilities => {
       if (active && Array.isArray(capabilities.features)) setFeatures(capabilities.features);
     }).catch(() => {});
-    return () => { active = false; };
+    loadFeatures();
+    window.addEventListener('online', loadFeatures);
+    return () => { active = false; window.removeEventListener('online', loadFeatures); };
   }, []);
   useEffect(() => { const capture = () => { const token = pendingInvitation(); if (token) { setInvitation(token); setModal(null); } }; window.addEventListener('hashchange', capture); return () => window.removeEventListener('hashchange', capture); }, []);
   useEffect(() => {
@@ -119,13 +123,35 @@ export default function App() {
   const load = useCallback(async (initial = false) => {
     if (busyRef.current) return;
     const seq = ++sequence.current;
-    try { const next = await getWorkspace(); if (seq === sequence.current && !busyRef.current) { setWorkspace(next); setLoadError(''); } }
-    catch (e) { if (seq === sequence.current) { if (initial) setLoadError((e as Error).message); else setError('Could not refresh. Your saved lists are safe; retry when connected.'); } }
+    try {
+      const next = await getWorkspace();
+      if (seq !== sequence.current || busyRef.current) return;
+      setWorkspace(next);
+      setLoadError('');
+      // A successful read clears connectivity warnings, never an unconfirmed write.
+      setError(previous => previous === offlineSaveError || previous === refreshError ? '' : previous);
+    } catch (e) {
+      if (seq !== sequence.current) return;
+      if (initial) setLoadError((e as Error).message);
+      else setError(previous => previous || refreshError);
+    }
   }, []);
-  useEffect(() => { void load(true); const refresh = () => { if (!document.hidden) void load(); }; window.addEventListener('focus', refresh); const timer = window.setInterval(refresh, 15000); return () => { ++sequence.current; clearInterval(timer); window.removeEventListener('focus', refresh); }; }, [load]);
+  useEffect(() => {
+    void load(true);
+    const refresh = () => { if (!document.hidden) void load(); };
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    const timer = window.setInterval(refresh, 15000);
+    return () => {
+      ++sequence.current;
+      clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+    };
+  }, [load]);
   const updateWorkspace = async (operation: () => Promise<Workspace>) => {
     if (busyRef.current) return null;
-    if (!navigator.onLine) { setError("You're offline. Reconnect to save changes."); return null; }
+    if (!navigator.onLine) { setNotice(''); setError(offlineSaveError); return null; }
     busyRef.current = true; setBusy(true); setError(''); setNotice(''); const seq = ++sequence.current;
     try { const next = await operation(); if (seq === sequence.current) { setWorkspace(next); setNotice('Changes saved'); } return next; }
     catch (error) {

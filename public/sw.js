@@ -1,6 +1,6 @@
 /* Only this public document is cached. Lists, sessions, API responses and app
    HTML are always left to the network and are never written to Cache Storage. */
-const CACHE_NAME = 'gather-public-offline-v1';
+const CACHE_NAME = 'gather-public-offline-v2';
 const OFFLINE_URL = '/offline.html';
 
 self.addEventListener('install', event => {

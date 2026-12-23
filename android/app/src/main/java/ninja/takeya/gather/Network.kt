@@ -99,6 +99,24 @@ internal class TokenVault(context: Context) {
 
 class ApiFailure(val status: Int, message: String, val code: String? = null) : IOException(message)
 
+// On disk a missing default is valid. On the wire it must never turn a bad
+// response into an empty workspace or an acknowledgment of a queued write.
+internal fun Json.workspaceResponse(raw: String): Workspace {
+    val document = parseToJsonElement(raw).jsonObject
+    val lists = document["lists"] as? JsonArray
+    require(document["version"] != null && document["categories"] is JsonArray && lists != null)
+    require(lists.all { it.jsonObject["items"] is JsonArray && it.jsonObject["sections"] is JsonArray })
+    return decodeFromJsonElement<Workspace>(document).also { require(it.version > 0) }
+}
+
+internal fun Json.responseFailure(status: Int, raw: String): IOException {
+    val details = runCatching { parseToJsonElement(raw).jsonObject }.getOrNull()
+    val message = (details?.get("error") as? JsonPrimitive)?.takeIf { it.isString }?.content
+    // Redirects and HTML from a captive portal are not a rejection by Gather.
+    if (status !in 400..599 || message.isNullOrBlank()) return IOException("Unexpected response ($status).")
+    return ApiFailure(status, message, (details?.get("code") as? JsonPrimitive)?.contentOrNull)
+}
+
 private const val WORKSPACE_RESPONSE_LIMIT = 6 * 1024 * 1024
 internal const val COVER_RESPONSE_LIMIT = 2 * 1024 * 1024
 
@@ -129,6 +147,9 @@ class GatherApi {
 
     suspend inline fun <reified T> decode(raw: String): T =
         withContext(Dispatchers.Default) { json.decodeFromString<T>(raw) }
+
+    suspend fun decodeWorkspace(raw: String): Workspace =
+        withContext(Dispatchers.Default) { json.workspaceResponse(raw) }
 
     suspend fun request(path: String, token: String? = null, body: JsonElement? = null): String {
         val builder = requestBuilder(BuildConfig.SERVER_URL.trimEnd('/') + path, token)
@@ -189,17 +210,7 @@ class GatherApi {
                                 if (bytes.size > limit)
                                     throw IOException("The response is too large to open.")
                                 if (!it.isSuccessful) {
-                                    val details =
-                                        runCatching {
-                                                json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
-                                            }
-                                            .getOrNull()
-                                    throw ApiFailure(
-                                        it.code,
-                                        (details?.get("error") as? JsonPrimitive)?.contentOrNull
-                                            ?: "Gather couldn’t complete that request (${it.code}).",
-                                        (details?.get("code") as? JsonPrimitive)?.contentOrNull,
-                                    )
+                                    throw json.responseFailure(it.code, bytes.toString(Charsets.UTF_8))
                                 }
                                 if (continuation.isActive) continuation.resume(bytes)
                             } catch (error: Exception) {

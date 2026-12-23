@@ -95,7 +95,11 @@ class GatherAcceptanceTest {
         body.performTextInput(description)
         closeSoftKeyboard()
 
-        compose.onNodeWithText("Add step").performScrollTo().performClick()
+        // The outlined row must respond even well beyond its text label.
+        compose.onNodeWithText("Add step").assertIsEnabled()
+        compose.onNodeWithTag("subchecklist").performScrollTo().performTouchInput {
+            click(Offset(width * 0.85f, center.y))
+        }
         compose.onNodeWithTag("field-Step").performTextInput(step)
         compose.onNodeWithContentDescription("Save step").performScrollTo().performClick()
         closeSoftKeyboard()
@@ -180,15 +184,18 @@ class GatherAcceptanceTest {
         waitText("Create invitation")
         compose.onNodeWithTag("editor-save").performScrollTo().performClick()
         waitText("Copy link")
-        compose.onNodeWithText("Copy link").performScrollTo().performClick()
-        val clipboard = InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        var inviteLink = ""
-        compose.runOnIdle {
-            inviteLink = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-            clipboard.clearPrimaryClip()
+        val copyLink = compose.onNodeWithText("Copy link").performScrollTo().assertIsEnabled()
+        val inviteLink = if (InstrumentationRegistry.getArguments().getString("gatherPreserveClipboard") == "true") {
+            checkNotNull(viewModel().invitationLink(listId))
+        } else {
+            copyLink.performClick()
+            val clipboard = InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            compose.runOnIdle {
+                clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().also { clipboard.clearPrimaryClip() }
+            }
         }
         assertTrue("The UI must produce a canonical invitation link", inviteLink.startsWith("https://gather.takeya.ninja/#invite="))
-        compose.onNodeWithText("Done").performScrollTo().performClick()
+        compose.onNode(hasText("Done") and hasClickAction()).performScrollTo().performClick()
         fixture.request("/api/invitations/join", json("token" to inviteLink.substringAfter("#invite=")), memberToken)
         val sharedItem = "From collaborator ${fixture.runId}"
         fixture.action("item.create", json("listId" to listId, "text" to sharedItem), memberToken)
@@ -230,7 +237,7 @@ class GatherAcceptanceTest {
         scrollText(title)
         compose.onNodeWithText(title).assertIsDisplayed()
 
-        // Searching item content retrieves its enclosing list through the server.
+        // Searching item content retrieves its enclosing list.
         scrollTo(hasTestTag("library-search"), "library search")
         compose.onNodeWithTag("library-search").performTextInput(edited)
         waitText("Items & notes included")
@@ -1150,13 +1157,15 @@ class GatherAcceptanceTest {
     }
 
     private fun showSignIn() {
-        compose.waitUntil(20_000) {
-            compose.onAllNodesWithText("Username").fetchSemanticsNodes().isNotEmpty() || compose.onAllNodesWithText("Settings").fetchSemanticsNodes().isNotEmpty()
+        // The application-scoped model can still be on a detail page or in
+        // an editor from a previous test, with no Settings tab in the tree.
+        val model = viewModel()
+        compose.waitUntil(20_000) { !model.state.value.starting && !model.state.value.busy }
+        model.state.value.username?.let { username ->
+            check(username.startsWith("android-e2e-")) { "Expected a disposable test account" }
+            compose.runOnIdle { model.logout() }
         }
-        if (compose.onAllNodesWithText("Username").fetchSemanticsNodes().isEmpty()) {
-            click("Settings"); scrollText("Sign out"); click("Sign out")
-            waitText("Sign out?"); compose.onAllNodesWithText("Sign out").onLast().performClick(); waitText("Username")
-        }
+        waitTag("auth-mode-sign-in")
         compose.onNodeWithTag("auth-mode-sign-in").performScrollTo().performClick()
     }
 

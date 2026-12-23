@@ -153,14 +153,16 @@ class GatherOfflineDeviceSmokeTest {
     }
 
     private fun Bitmap.hasVisibleContent(): Boolean {
+        // A mostly empty editor has thin text and dividers. A coarse grid can
+        // miss those pixels and keep waiting on an already rendered screen.
         val colors = mutableSetOf<Int>()
-        for (y in 0 until height step maxOf(1, height / 48)) {
-            for (x in 0 until width step maxOf(1, width / 24)) {
+        for (y in 0 until height step maxOf(1, height / 144)) {
+            for (x in 0 until width step maxOf(1, width / 72)) {
                 val color = getPixel(x, y)
-                if (color ushr 24 == 255) colors += color
+                if (color ushr 24 == 255 && colors.add(color) && colors.size > 12) return true
             }
         }
-        return colors.size > 12
+        return false
     }
 
     private fun awaitState(label: String, condition: () -> Boolean) {

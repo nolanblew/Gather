@@ -36,9 +36,14 @@ function notifyAuthExpired(path: string, response: Response) {
 
 async function responseData<T>(path: string, response: Response, fallback: string): Promise<T> {
   const data = await readResponse(response) as { error?: string; code?: string } | null;
+  // A proxy or captive portal can return an HTML error, including a 401.
+  // Only Gather's JSON response can expire the session and discard open drafts.
+  if (!data || typeof data !== 'object' || Array.isArray(data) ||
+      (!response.ok && (typeof data.error !== 'string' || !data.error.trim()))) {
+    throw new ApiError('The server returned an invalid response. Please try again.', 502);
+  }
   notifyAuthExpired(path, response);
   if (!response.ok) throw new ApiError(data?.error || fallback, response.status, data?.code);
-  if (!data || typeof data !== 'object') throw new ApiError('The server returned an invalid response. Please try again.', 502);
   return data as T;
 }
 
@@ -62,9 +67,23 @@ function authSession(value: unknown, requireAuthenticated = false): AuthSession 
   };
 }
 
-export const getWorkspace = () => request<Workspace>('/api/workspace');
-export const runAction = (type: string, payload: Payload) => request<Workspace>('/api/actions', { type, payload });
-export const restoreWorkspace = (document: unknown) => request<Workspace>('/api/import', document);
+function workspaceResponse(value: Workspace): Workspace {
+  const validId = (id: unknown) => typeof id === 'string' && id.length > 0;
+  if (!Number.isInteger(value.version) || value.version < 1 ||
+      !Array.isArray(value.categories) || !Array.isArray(value.lists) ||
+      value.categories.some(category => !validId(category?.id) || typeof category.name !== 'string') ||
+      value.lists.some(list => !validId(list?.id) || typeof list.title !== 'string' ||
+        !Array.isArray(list.items) || list.items.some(item => !validId(item?.id) || typeof item.text !== 'string') ||
+        !Array.isArray(list.sections) || list.sections.some(section => !validId(section?.id) || typeof section.title !== 'string'))) {
+    throw new ApiError('Gather did not return a complete workspace. Please try again.', 502);
+  }
+  return value;
+}
+
+const requestWorkspace = (path: string, body?: unknown) => request<Workspace>(path, body).then(workspaceResponse);
+export const getWorkspace = () => requestWorkspace('/api/workspace');
+export const runAction = (type: string, payload: Payload) => requestWorkspace('/api/actions', { type, payload });
+export const restoreWorkspace = (document: unknown) => requestWorkspace('/api/import', document);
 export const getCapabilities = () => request<{ features?: string[] }>('/api/capabilities');
 
 export function listCoverUrl(listId: string, coverId?: string) {
@@ -75,7 +94,7 @@ export function listCoverUrl(listId: string, coverId?: string) {
 export async function uploadListCover(listId: string, image: Blob) {
   const path = listCoverUrl(listId);
   const response = await fetch(path, { method: 'PUT', cache: 'no-store', credentials: 'same-origin', headers: { 'Content-Type': image.type }, body: image });
-  return responseData<Workspace>(path, response, 'Unable to save the cover. Please try again.');
+  return workspaceResponse(await responseData<Workspace>(path, response, 'Unable to save the cover. Please try again.'));
 }
 
 export async function getSession(): Promise<AuthSession> {
@@ -91,9 +110,9 @@ export const getSharing = (listId: string) => request<ListSharing>('/api/sharing
 export const createInvitation = (listId: string) => request<ListSharing>('/api/sharing/invite', { listId });
 export const revokeInvitation = (listId: string) => request<ListSharing>('/api/sharing/revoke', { listId });
 export const removeMember = (listId: string, userId: string) => request<ListSharing>('/api/sharing/remove', { listId, userId });
-export const leaveList = (listId: string) => request<Workspace>('/api/sharing/leave', { listId });
+export const leaveList = (listId: string) => requestWorkspace('/api/sharing/leave', { listId });
 export const previewInvitation = (token: string) => request<InvitationPreview>('/api/invitations/preview', { token });
-export const joinInvitation = (token: string) => request<Workspace>('/api/invitations/join', { token });
+export const joinInvitation = (token: string) => requestWorkspace('/api/invitations/join', { token });
 export async function logout(): Promise<AuthSession> {
   return authSession(await request<unknown>('/api/auth/logout', {}, 'Unable to sign out. Please try again.'), false);
 }
